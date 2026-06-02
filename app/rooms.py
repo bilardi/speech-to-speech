@@ -120,6 +120,13 @@ class RoomRegistry:
             return set()
         return set(r.listeners.keys())
 
+    def listener_counts(self, room: str) -> dict[str, int]:
+        """Return the per-target-language listener count snapshot for a room."""
+        r = self._rooms.get(room)
+        if r is None:
+            return {}
+        return {lang: len(ws_list) for lang, ws_list in r.listeners.items()}
+
     def list_rooms_with_speaker(self) -> list[str]:
         """Return room ids that currently have a registered speaker."""
         return [room for room, r in self._rooms.items() if r.speaker_ws is not None]

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -161,6 +163,10 @@ async def rooms_index(token: str | None = None) -> HTMLResponse:
 
 _SAFE_CLOSE_TIMEOUT_S = 2.0
 
+# 16 kHz mono PCM int16 = 16000 samples/s * 2 bytes/sample. Used to convert
+# bytes forwarded to Transcribe into seconds for the cost-estimation log.
+_PCM_BYTES_PER_SECOND = 32000
+
 
 async def _safe_close(websocket: WebSocket, *, code: int, reason: str) -> None:
     """Close `websocket` with a short timeout, swallowing failures.
@@ -185,11 +191,17 @@ async def _safe_close(websocket: WebSocket, *, code: int, reason: str) -> None:
 async def _feed_audio(
     websocket: WebSocket,
     stream: StartStreamTranscriptionEventStream,
+    audio_stats: dict[str, int],
 ) -> None:
-    """Forward incoming PCM frames from the speaker WS to Transcribe Streaming."""
+    """Forward incoming PCM frames from the speaker WS to Transcribe Streaming.
+
+    Increments ``audio_stats['bytes']`` with the bytes forwarded so the caller
+    can compute the audio seconds billed by Transcribe.
+    """
     try:
         while True:
             frame = await websocket.receive_bytes()
+            audio_stats["bytes"] += len(frame)
             await stream.input_stream.send_audio_event(audio_chunk=frame)
     except WebSocketDisconnect:
         await stream.input_stream.end_stream()
@@ -289,6 +301,9 @@ async def ws_speak(
 
     timing = UtteranceTiming(log_path=TIMING_LOG)
     source_short = lang.split("-", 1)[0]
+    session_id = uuid.uuid4().hex[:8]
+    session_start = time.monotonic()
+    audio_stats: dict[str, int] = {"bytes": 0}
 
     try:
         stream = await open_stream(language_code=lang)
@@ -302,7 +317,7 @@ async def ws_speak(
     # either fails: asyncio.gather() does not cancel siblings by itself, so a
     # coroutine stuck on websocket.receive_bytes() across a network drop would
     # otherwise survive past this scope and leak the speaker slot.
-    feed_task = asyncio.create_task(_feed_audio(websocket, stream))
+    feed_task = asyncio.create_task(_feed_audio(websocket, stream, audio_stats))
     consume_task = asyncio.create_task(
         _consume_transcripts(stream, room=room, source_short=source_short, timing=timing)
     )
@@ -316,6 +331,17 @@ async def ws_speak(
         await _safe_close(websocket, code=4500, reason="transcribe_lost")
     finally:
         registry.unregister_speaker(room, websocket)
+        audio_seconds = audio_stats["bytes"] / _PCM_BYTES_PER_SECOND
+        duration_s = time.monotonic() - session_start
+        logger.info(
+            "Transcribe stream closed [room={}, lang={}, session={}]: "
+            "audio_seconds={:.1f}, session_duration_s={:.1f}",
+            room,
+            lang,
+            session_id,
+            audio_seconds,
+            duration_s,
+        )
 
 
 @app.websocket("/ws/listen")
@@ -335,6 +361,14 @@ async def ws_listen(
 
     await websocket.accept()
     registry.register_listener(room, websocket, target_lang=lang)
+    counts = registry.listener_counts(room)
+    logger.info(
+        "Listener connected [room={}, lang={}]: counts={}, total={}",
+        room,
+        lang,
+        dict(sorted(counts.items())),
+        sum(counts.values()),
+    )
 
     try:
         # Keep the connection open; dispatch happens from the speaker side via
@@ -346,3 +380,11 @@ async def ws_listen(
         pass
     finally:
         registry.unregister_listener(room, websocket, target_lang=lang)
+        counts = registry.listener_counts(room)
+        logger.info(
+            "Listener disconnected [room={}, lang={}]: counts={}, total={}",
+            room,
+            lang,
+            dict(sorted(counts.items())),
+            sum(counts.values()),
+        )

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from loguru import logger
+
 from app.polly import PollyError, synthesize_stream
 from app.translate import TranslateError, translate
 from app.voices import voice_for
@@ -57,6 +59,12 @@ class Pipeline:
             audio chunk. On polly failure (no voice or mid-stream), the audio
             stream stops without further events.
         """
+        logger.info(
+            "Translate call start [{}]: input_chars={}, text={!r}",
+            self._target,
+            len(text),
+            text,
+        )
         try:
             translated = translate(text, source=self._source, target=self._target_short)
         except TranslateError:
@@ -74,9 +82,23 @@ class Pipeline:
 
         yield PipelineEvent(kind="text", text=translated, lang=self._target)
 
+        logger.info(
+            "Polly call start [{}]: input_chars={}, text={!r}",
+            self._target,
+            len(translated),
+            translated,
+        )
+        total_audio_bytes = 0
         try:
             async for chunk in synthesize_stream(text=translated, voice_id=voice):
+                total_audio_bytes += len(chunk)
                 yield PipelineEvent(kind="audio", audio=chunk, lang=self._target)
         except PollyError:
             # Already emitted text; downstream sees no further audio.
             return
+        finally:
+            logger.info(
+                "Polly stream closed [{}]: total_audio_bytes={}",
+                self._target,
+                total_audio_bytes,
+            )

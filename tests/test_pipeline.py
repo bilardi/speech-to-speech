@@ -111,3 +111,31 @@ async def test_pipeline_polly_stream_error(
     assert events[0].kind == "text"
     assert events[0].text == "hello world"
     assert all(e.kind != "audio" for e in events)
+
+
+@pytest.mark.asyncio
+@patch("app.pipeline.synthesize_stream")
+@patch("app.pipeline.translate")
+@patch("app.pipeline.voice_for")
+async def test_pipeline_same_lang_shortcut(
+    mock_voice_for,
+    mock_translate,
+    mock_polly,
+) -> None:
+    """When source == target_short, Translate is skipped and text passes through unchanged."""
+    mock_voice_for.return_value = "Bianca"
+
+    async def fake_polly_stream(**_: object):
+        yield b"audio"
+
+    mock_polly.return_value = fake_polly_stream()
+
+    pipe = Pipeline(source="it", target="it-IT")
+    events = [e async for e in pipe.process_finalized("ciao mondo")]
+
+    mock_translate.assert_not_called()
+    assert events[0].kind == "text"
+    assert events[0].text == "ciao mondo"
+    assert events[0].error is None
+    audio_events = [e for e in events if e.kind == "audio"]
+    assert [e.audio for e in audio_events] == [b"audio"]

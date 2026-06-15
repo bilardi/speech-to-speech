@@ -59,19 +59,25 @@ class Pipeline:
             audio chunk. On polly failure (no voice or mid-stream), the audio
             stream stops without further events.
         """
-        logger.info(
-            "Translate call start [{}]: input_chars={}, text={!r}",
-            self._target,
-            len(text),
-            text,
-        )
-        try:
-            translated = translate(text, source=self._source, target=self._target_short)
-        except TranslateError:
-            yield PipelineEvent(
-                kind="text", text="...", error="translate_failed", lang=self._target
+        if self._source == self._target_short:
+            # source == target: skip Translate. AWS Translate is still billed and
+            # adds 200-300 ms of latency even when it returns the input unchanged,
+            # so for an it-speaker -> it-listener pair we pass the text through.
+            translated = text
+        else:
+            logger.info(
+                "Translate call start [{}]: input_chars={}, text={!r}",
+                self._target,
+                len(text),
+                text,
             )
-            return
+            try:
+                translated = translate(text, source=self._source, target=self._target_short)
+            except TranslateError:
+                yield PipelineEvent(
+                    kind="text", text="...", error="translate_failed", lang=self._target
+                )
+                return
 
         voice = self._get_voice()
         if voice is None:

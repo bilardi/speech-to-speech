@@ -139,3 +139,47 @@ async def test_pipeline_same_lang_shortcut(
     assert events[0].error is None
     audio_events = [e for e in events if e.kind == "audio"]
     assert [e.audio for e in audio_events] == [b"audio"]
+
+
+@pytest.mark.asyncio
+@patch("app.pipeline.synthesize_stream")
+@patch("app.pipeline.translate")
+@patch("app.pipeline.voice_for")
+async def test_pipeline_audio_disabled_skips_polly(
+    mock_voice_for,
+    mock_translate,
+    mock_polly,
+) -> None:
+    """With audio_enabled=False, Polly is skipped: only the text event is emitted."""
+    mock_translate.return_value = "hello world"
+
+    pipe = Pipeline(source="it", target="en-US")
+    events = [e async for e in pipe.process_finalized("ciao mondo", audio_enabled=False)]
+
+    assert len(events) == 1
+    assert events[0].kind == "text"
+    assert events[0].text == "hello world"
+    assert events[0].error is None
+    mock_voice_for.assert_not_called()
+    mock_polly.assert_not_called()
+
+
+@pytest.mark.asyncio
+@patch("app.pipeline.synthesize_stream")
+@patch("app.pipeline.translate")
+@patch("app.pipeline.voice_for")
+async def test_pipeline_audio_disabled_same_lang_skips_translate_and_polly(
+    mock_voice_for,
+    mock_translate,
+    mock_polly,
+) -> None:
+    """With source==target AND audio_enabled=False, both Translate and Polly are skipped."""
+    pipe = Pipeline(source="it", target="it-IT")
+    events = [e async for e in pipe.process_finalized("ciao mondo", audio_enabled=False)]
+
+    assert len(events) == 1
+    assert events[0].kind == "text"
+    assert events[0].text == "ciao mondo"
+    mock_translate.assert_not_called()
+    mock_voice_for.assert_not_called()
+    mock_polly.assert_not_called()

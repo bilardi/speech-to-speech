@@ -216,10 +216,15 @@ async def _dispatch_for_target(  # noqa: PLR0913
     timing: UtteranceTiming,
     cid: str,
 ) -> None:
-    """Run Translate plus Polly for one (room, target) and broadcast to listeners."""
+    """Run Translate plus Polly for one (room, target) and broadcast to listeners.
+
+    If no listener for this (room, target) has audio_enabled, the Polly call
+    is skipped entirely and only the text frame is dispatched (text-only mode).
+    """
     pipeline = Pipeline(source=source, target=target)
+    audio_enabled = registry.audio_enabled_count(room, target) > 0
     first_audio_logged = False
-    async for ev in pipeline.process_finalized(text):
+    async for ev in pipeline.process_finalized(text, audio_enabled=audio_enabled):
         if ev.kind == "text":
             timing.log(cid, "translate_done")
             if _PIPELINE_TRACE:
@@ -350,8 +355,15 @@ async def ws_listen(
     room: str = "1",
     lang: str = _DEFAULT_TARGET_LANG,
     token: str | None = None,
+    audio: bool | None = None,
 ) -> None:
-    """Receive translated text (JSON) and audio chunks (binary) from the fan-out."""
+    """Receive translated text (JSON) and audio chunks (binary) from the fan-out.
+
+    ``audio`` controls whether this listener wants synthetic Polly audio:
+    True forces audio, False is text-only. When unset, the default is
+    text-only if the listener language matches the speaker source language,
+    audio in all other cases.
+    """
     if not _token_valid(_LISTENER_TOKEN, token):
         await websocket.close(code=4401, reason="unauthorized")
         return
@@ -359,13 +371,22 @@ async def ws_listen(
         await websocket.close(code=4400, reason="lang not supported")
         return
 
+    if audio is None:
+        speaker_src = registry.speaker_source_lang(room)
+        speaker_short = speaker_src.split("-", 1)[0] if speaker_src else None
+        listener_short = lang.split("-", 1)[0]
+        audio_enabled = not (speaker_short is not None and speaker_short == listener_short)
+    else:
+        audio_enabled = audio
+
     await websocket.accept()
-    registry.register_listener(room, websocket, target_lang=lang)
+    registry.register_listener(room, websocket, target_lang=lang, audio_enabled=audio_enabled)
     counts = registry.listener_counts(room)
     logger.info(
-        "Listener connected [room={}, lang={}]: counts={}, total={}",
+        "Listener connected [room={}, lang={}, audio={}]: counts={}, total={}",
         room,
         lang,
+        audio_enabled,
         dict(sorted(counts.items())),
         sum(counts.values()),
     )

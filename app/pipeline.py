@@ -47,11 +47,16 @@ class Pipeline:
             self._voice_id = voice_for(self._target)
         return self._voice_id
 
-    async def process_finalized(self, text: str) -> AsyncIterator[PipelineEvent]:
+    async def process_finalized(
+        self, text: str, *, audio_enabled: bool = True
+    ) -> AsyncIterator[PipelineEvent]:
         """Process a finalized transcript and emit text plus audio chunks.
 
         Args:
             text: Finalized transcript from Transcribe.
+            audio_enabled: When False, skip the Polly synthesis entirely and
+                yield only the text event. Used when no listener for this
+                target wants synthetic audio (text-only mode).
 
         Yields:
             ``PipelineEvent`` with ``kind="text"`` first (translated text or
@@ -78,6 +83,13 @@ class Pipeline:
                     kind="text", text="...", error="translate_failed", lang=self._target
                 )
                 return
+
+        if not audio_enabled:
+            # Text-only mode: emit the text event and stop. No voice lookup, no
+            # Polly call, no synthetic audio. Saves Polly latency + cost +
+            # outbound audio bandwidth for listeners that don't need synthesis.
+            yield PipelineEvent(kind="text", text=translated, lang=self._target)
+            return
 
         voice = self._get_voice()
         if voice is None:

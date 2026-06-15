@@ -191,3 +191,62 @@ async def test_dispatch_no_listener_is_noop() -> None:
     reg = RoomRegistry()
     await reg.dispatch_text(room="9", target_lang="en-US", text="x", error=None)
     await reg.dispatch_audio(room="9", target_lang="en-US", audio=b"x")
+
+
+def test_speaker_source_lang_returns_lang() -> None:
+    """`speaker_source_lang` returns the registered source lang, or None if no speaker."""
+    reg = RoomRegistry()
+    assert reg.speaker_source_lang("1") is None
+    reg.register_speaker("1", AsyncMock(), source_lang="it-IT")
+    assert reg.speaker_source_lang("1") == "it-IT"
+
+
+def test_audio_enabled_count_counts_only_audio_on_listeners() -> None:
+    """`audio_enabled_count` counts only listeners with audio_enabled=True."""
+    expected_audio_on = 2
+    expected_total = 3
+    reg = RoomRegistry()
+    reg.register_listener("1", AsyncMock(), target_lang="en-US", audio_enabled=True)
+    reg.register_listener("1", AsyncMock(), target_lang="en-US", audio_enabled=False)
+    reg.register_listener("1", AsyncMock(), target_lang="en-US", audio_enabled=True)
+    assert reg.audio_enabled_count("1", "en-US") == expected_audio_on
+    assert reg.listener_counts("1") == {"en-US": expected_total}
+
+
+def test_audio_enabled_count_zero_when_no_listener() -> None:
+    """`audio_enabled_count` returns 0 for unknown room or empty lang bucket."""
+    reg = RoomRegistry()
+    assert reg.audio_enabled_count("9", "en-US") == 0
+    reg.register_listener("1", AsyncMock(), target_lang="en-US")
+    assert reg.audio_enabled_count("1", "es-ES") == 0
+
+
+@pytest.mark.asyncio
+async def test_dispatch_audio_skips_audio_disabled_listener() -> None:
+    """`dispatch_audio` sends to audio_enabled listeners and skips the text-only ones."""
+    reg = RoomRegistry()
+    audio_on = AsyncMock()
+    audio_off = AsyncMock()
+    reg.register_listener("1", audio_on, target_lang="en-US", audio_enabled=True)
+    reg.register_listener("1", audio_off, target_lang="en-US", audio_enabled=False)
+
+    await reg.dispatch_audio(room="1", target_lang="en-US", audio=b"chunk")
+
+    audio_on.send_bytes.assert_awaited_once_with(b"chunk")
+    audio_off.send_bytes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_text_sends_to_all_listeners_regardless_of_audio() -> None:
+    """`dispatch_text` is independent from audio_enabled: every listener gets text."""
+    reg = RoomRegistry()
+    audio_on = AsyncMock()
+    audio_off = AsyncMock()
+    reg.register_listener("1", audio_on, target_lang="en-US", audio_enabled=True)
+    reg.register_listener("1", audio_off, target_lang="en-US", audio_enabled=False)
+
+    await reg.dispatch_text(room="1", target_lang="en-US", text="hi", error=None)
+
+    payload = json.dumps({"text": "hi", "lang": "en-US", "error": None})
+    audio_on.send_text.assert_awaited_once_with(payload)
+    audio_off.send_text.assert_awaited_once_with(payload)
